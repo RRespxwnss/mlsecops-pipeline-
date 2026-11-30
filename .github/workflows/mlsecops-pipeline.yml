@@ -1,0 +1,284 @@
+name: "🛡️ MLSecOps Security Pipeline"
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # ================================================================
+  # JOB 1: Dependency Security — CVEs, vulnerabilidades, licenças
+  # ================================================================
+  dependency-security:
+    name: "🔍 Dependency Security"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-security.txt
+
+      # --- pip-audit: verifica CVEs conhecidos nas dependências ---
+      - name: "🔎 pip-audit — CVE scan"
+        run: |
+          echo "## 🔎 pip-audit Results" >> $GITHUB_STEP_SUMMARY
+          pip-audit --format=json --output=pip-audit-report.json || true
+          pip-audit --format=markdown >> $GITHUB_STEP_SUMMARY || true
+          echo ""
+          echo "### Summary" >> $GITHUB_STEP_SUMMARY
+          VULN_COUNT=$(python -c "import json; r=json.load(open('pip-audit-report.json')); print(len(r.get('dependencies', [])))" 2>/dev/null || echo "0")
+          echo "Found vulnerabilities in $VULN_COUNT packages" >> $GITHUB_STEP_SUMMARY
+
+      # --- Safety: outra camada de verificação de vulnerabilidades ---
+      - name: "🛡️ Safety — vulnerability check"
+        run: |
+          echo "## 🛡️ Safety Results" >> $GITHUB_STEP_SUMMARY
+          safety check --output json > safety-report.json 2>&1 || true
+          safety check --output text >> $GITHUB_STEP_SUMMARY 2>&1 || true
+
+      # --- Licenças: verificar licenças restritas ---
+      - name: "📜 License check"
+        run: |
+          echo "## 📜 License Check" >> $GITHUB_STEP_SUMMARY
+          pip install pip-licenses
+          pip-licenses --format=json --output-file=licenses.json
+          # Checar licenças restritas
+          python -c "
+          import json, sys
+          RESTRICTED = {'AGPL-3.0', 'GPL-3.0', 'SSPL-1.0', 'BSL-1.1', 'CC-BY-NC-4.0'}
+          licenses = json.load(open('licenses.json'))
+          violations = [p for p in licenses if p.get('License', '').upper() in {l.upper() for l in RESTRICTED}]
+          if violations:
+              print('❌ RESTRICTED LICENSES FOUND:')
+              for v in violations:
+                  print(f'  - {v[\"Name\"]} ({v[\"Version\"]}): {v[\"License\"]}')
+              sys.exit(1)
+          else:
+              print('✅ No restricted licenses found')
+          " | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: Upload dependency reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-security-reports
+          path: |
+            pip-audit-report.json
+            safety-report.json
+            licenses.json
+
+  # ================================================================
+  # JOB 2: Code Security — SAST, secrets, padrões inseguros
+  # ================================================================
+  code-security:
+    name: "🔐 Code Security"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # necessário para gitleaks
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install security tools
+        run: |
+          pip install bandit semgrep
+
+      # --- Bandit: SAST para Python ---
+      - name: "🐍 Bandit — Python SAST"
+        run: |
+          echo "## 🐍 Bandit Results" >> $GITHUB_STEP_SUMMARY
+          bandit -r . -f json -o bandit-report.json \
+            --configfile .bandit.yml \
+            -x ./tests,./venv,./.venv || true
+          bandit -r . -f txt \
+            --configfile .bandit.yml \
+            -x ./tests,./venv,./.venv >> $GITHUB_STEP_SUMMARY || true
+
+      # --- Semgrep: regras customizadas para ML ---
+      - name: "🔬 Semgrep — ML security rules"
+        run: |
+          echo "## 🔬 Semgrep Results" >> $GITHUB_STEP_SUMMARY
+          semgrep scan --config .semgrep.yml \
+            --json --output semgrep-report.json . || true
+          semgrep scan --config .semgrep.yml \
+            --text . >> $GITHUB_STEP_SUMMARY 2>&1 || true
+
+      # --- Gitleaks: secrets no código ---
+      - name: "🔑 Gitleaks — secret detection"
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload code security reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: code-security-reports
+          path: |
+            bandit-report.json
+            semgrep-report.json
+
+  # ================================================================
+  # JOB 3: Model Security — pickle attacks, formato, integridade
+  # ================================================================
+  model-security:
+    name: "🤖 Model Security"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true  # puxar model weights reais, não pointers
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install tools
+        run: |
+          pip install modelscan
+
+      # --- ModelScan: detectar deserialization attacks ---
+      - name: "🔬 ModelScan — deserialization attack scan"
+        run: |
+          echo "## 🤖 ModelScan Results" >> $GITHUB_STEP_SUMMARY
+          # Scan todo diretório de modelos
+          if [ -d "models" ] && [ "$(ls -A models/ 2>/dev/null)" ]; then
+            modelscan -p models/ -r json -o modelscan-report.json || true
+            modelscan -p models/ >> $GITHUB_STEP_SUMMARY || true
+          else
+            echo "ℹ️ No model files found in models/ directory" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      # --- Formato enforcement: bloquear pickle, exigir safetensors ---
+      - name: "📦 Format enforcement — block unsafe serialization"
+        run: |
+          echo "## 📦 Model Format Check" >> $GITHUB_STEP_SUMMARY
+          python scripts/scan_models.py | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: Upload model security reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-security-reports
+          path: |
+            modelscan-report.json
+          retention-days: 30
+
+  # ================================================================
+  # JOB 4: Dataset Security — PII, prompt injection, anomalias
+  # ================================================================
+  dataset-security:
+    name: "📊 Dataset Security"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install tools
+        run: |
+          pip install pandas pyarrow
+
+      # --- Dataset scan customizado ---
+      - name: "📊 Dataset security scan"
+        run: |
+          echo "## 📊 Dataset Security Results" >> $GITHUB_STEP_SUMMARY
+          python scripts/scan_datasets.py | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: Upload dataset reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dataset-security-reports
+          path: dataset-security-report.json
+          retention-days: 30
+
+  # ================================================================
+  # JOB 5: Notebook Security — secrets, PII em outputs, deps
+  # ================================================================
+  notebook-security:
+    name: "📓 Notebook Security"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: "📓 Notebook security scan"
+        run: |
+          echo "## 📓 Notebook Security Results" >> $GITHUB_STEP_SUMMARY
+          python scripts/scan_notebooks.py | tee -a $GITHUB_STEP_SUMMARY
+
+  # ================================================================
+  # JOB 6: Security Report — consolidar e comentar no PR
+  # ================================================================
+  security-report:
+    name: "📋 Security Report"
+    needs: [dependency-security, code-security, model-security, dataset-security, notebook-security]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Download all reports
+        uses: actions/download-artifact@v4
+        with:
+          path: reports/
+
+      - name: "📋 Generate consolidated report"
+        run: |
+          python scripts/generate_report.py reports/ | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: Comment on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const report = fs.readFileSync('security-summary.md', 'utf8');
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: report
+            });

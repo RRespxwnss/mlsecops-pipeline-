@@ -1,0 +1,7 @@
+# Ferramentas de segurança para CI/CD
+pip-audit>=2.7.0
+safety>=3.0.0
+bandit>=1.7.0
+semgrep>=1.50.0
+modelscan>=0.8.0
+pip-licenses>=4.0.0

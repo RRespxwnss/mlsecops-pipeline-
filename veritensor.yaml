@@ -1,0 +1,43 @@
+# Policy-as-Code para ML Artifacts
+# Define as regras de aceitação do pipeline
+version: "1.0"
+
+policy:
+  # Falhar se encontrar issue de severidade HIGH ou acima
+  fail_on_severity: HIGH
+
+  # Regras para artefatos de modelo
+  artifact_rules:
+    # Bloquear formatos que permitem execução de código (pickle, joblib, etc.)
+    block_pickle_execution: true
+    # Exigir formato safetensors para novos modelos
+    require_safetensors_format: true
+    # Tamanho máximo de modelo (GB)
+    max_model_size_gb: 10
+
+  # Regras de licenças
+  license_rules:
+    fail_on_missing_license: true
+    # Licenças que bloqueiam o pipeline
+    restricted_licenses:
+      - "AGPL-3.0"
+      - "GPL-3.0"
+      - "SSPL-1.0"
+      - "BSL-1.1"
+      - "CC-BY-NC-4.0"
+
+  # Regras de datasets
+  dataset_rules:
+    # Bloquear se PII for encontrado
+    block_on_pii: true
+    # Bloquear se prompt injection for encontrado
+    block_on_prompt_injection: true
+    # Máximo de linhas para scan completo (amostrar acima disso)
+    max_full_scan_rows: 100000
+
+  # Regras de notebooks
+  notebook_rules:
+    # Bloquear se secrets forem encontrados
+    block_on_secrets: true
+    # Exigir que outputs sejam limpos antes do commit
+    require_clean_outputs: false

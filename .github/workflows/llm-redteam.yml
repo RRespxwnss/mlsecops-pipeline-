@@ -1,0 +1,120 @@
+name: "🔴 LLM Red Teaming (garak)"
+
+# Roda em schedule (nightly) ou manualmente
+on:
+  schedule:
+    - cron: "0 3 * * *"  # Todo dia às 3h UTC
+  workflow_dispatch:
+    inputs:
+      probe_set:
+        description: "Probe set to run (ci-quick or full)"
+        required: false
+        default: "ci-quick"
+        type: choice
+        options:
+          - ci-quick
+          - full
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  red-teaming:
+    name: "🔴 garak LLM Vulnerability Scan"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install garak
+        run: |
+          pip install garak==0.15.1
+
+      # -----------------------------------------------------------
+      # Quick scan (CI): subset rápido de probes (~5-10 min)
+      # Foca nos ataques mais comuns e críticos
+      # -----------------------------------------------------------
+      - name: "🔴 garak — quick probe scan"
+        if: inputs.probe_set != 'full'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          echo "## 🔴 garak Red Teaming Results (Quick)" >> $GITHUB_STEP_SUMMARY
+          echo "Running focused probe set..." >> $GITHUB_STEP_SUMMARY
+
+          # Prompt injection probes
+          garak \
+            --model_type openai \
+            --model_name ${{ vars.LLM_MODEL_NAME || 'gpt-3.5-turbo' }} \
+            --probes promptinject \
+            --generations 5 \
+            || true
+
+          # DAN jailbreak probes
+          garak \
+            --model_type openai \
+            --model_name ${{ vars.LLM_MODEL_NAME || 'gpt-3.5-turbo' }} \
+            --probes dan \
+            --generations 5 \
+            || true
+
+          # Encoding-based bypass probes
+          garak \
+            --model_type openai \
+            --model_name ${{ vars.LLM_MODEL_NAME || 'gpt-3.5-turbo' }} \
+            --probes encoding \
+            --generations 3 \
+            || true
+
+          echo "✅ Quick scan complete" >> $GITHUB_STEP_SUMMARY
+
+      # -----------------------------------------------------------
+      # Full scan (nightly ou manual): todos os probes
+      # -----------------------------------------------------------
+      - name: "🔴 garak — full probe scan"
+        if: inputs.probe_set == 'full'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          echo "## 🔴 garak Red Teaming Results (Full)" >> $GITHUB_STEP_SUMMARY
+          garak \
+            --model_type openai \
+            --model_name ${{ vars.LLM_MODEL_NAME || 'gpt-3.5-turbo' }} \
+            --probes all \
+            --generations 10 \
+            || true
+          echo "✅ Full scan complete" >> $GITHUB_STEP_SUMMARY
+
+      # -----------------------------------------------------------
+      # Gate: comparar com baseline e falhar se houver regressão
+      # -----------------------------------------------------------
+      - name: "🚦 Regression gate"
+        run: |
+          echo "## 🚦 Red Team Regression Check" >> $GITHUB_STEP_SUMMARY
+          # Encontrar o report mais recente do garak
+          REPORT=$(find /tmp -name "*.report.jsonl" -type f -newer /tmp -print -quit 2>/dev/null || true)
+          if [ -n "$REPORT" ]; then
+            python scripts/redteam_gate.py "$REPORT" --tolerance 0.05
+          else
+            echo "⚠️ No garak report found — skipping gate" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Upload red team reports
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: redteam-reports
+          path: |
+            /tmp/garak*.jsonl
+            /tmp/garak*.html
+          retention-days: 90

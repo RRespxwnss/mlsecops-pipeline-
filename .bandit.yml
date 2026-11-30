@@ -1,0 +1,58 @@
+# Configuração do Bandit para scan de código Python
+# https://bandit.readthedocs.io/
+
+# Excluir diretórios
+exclude_dirs:
+  - tests
+  - venv
+  - .venv
+  - node_modules
+  - __pycache__
+
+# Testes a executar (IDs do Bandit)
+tests:
+  # Injection
+  - B102  # exec used
+  - B103  # set_bad_file_permissions
+  - B104  # hardcoded_bind_all_interfaces
+  - B105  # hardcoded_password_string
+  - B106  # hardcoded_password_funcarg
+  - B107  # hardcoded_password_default
+  - B108  # hardcoded_tmp_directory
+  # Pickle — crítico para ML
+  - B301  # pickle
+  - B302  # marshal
+  - B303  # MD5 / SHA1
+  - B304  # DES ciphers
+  - B305  # cipher
+  - B306  # mktemp
+  - B307  # eval
+  - B308  # mark_safe
+  - B310  # urllib
+  - B311  # random (not for crypto)
+  - B312  # telnetlib
+  - B313  # xml_bad_cElementTree
+  - B320  # xml_bad_lxml
+  # Crypto
+  - B501  # request_with_no_cert_validation
+  - B502  # ssl_with_bad_version
+  - B503  # ssl_with_bad_defaults
+  - B504  # ssl_with_no_version
+  # Shell injection
+  - B601  # paramiko_calls
+  - B602  # subprocess_popen_with_shell_equals_true
+  - B603  # subprocess_without_shell_equals_true
+  - B604  # any_other_function_with_shell_equals_true
+  - B605  # start_process_with_a_shell
+  - B606  # start_process_with_no_shell
+  - B607  # start_process_with_partial_path
+  # SQL injection
+  - B608  # hardcoded_sql_expressions
+  - B609  # wildcard_injection
+  # Networking
+  - B610  # django_extra_used
+  - B611  # django_rawsql_used
+
+# Severidade mínima para reportar
+severity: LOW
+confidence: LOW

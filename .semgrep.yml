@@ -1,0 +1,136 @@
+# Regras customizadas do Semgrep para segurança de ML/AI
+# https://semgrep.dev/docs/
+
+rules:
+  # ============================================================
+  # Serialização insegura (pickle attacks)
+  # ============================================================
+  - id: ml-unsafe-pickle-load
+    pattern: pickle.load(...)
+    message: >
+      pickle.load() permite execução arbitrária de código durante
+      desserialização. Use safetensors ou ONNX para carregar modelos.
+      Referência: OWASP AISVS - Supply Chain Security
+    severity: ERROR
+    languages: [python]
+    metadata:
+      category: security
+      subcategory: deserialization
+      owasp: "LLM05: Supply Chain Vulnerabilities"
+
+  - id: ml-unsafe-torch-load
+    pattern: torch.load(...)
+    message: >
+      torch.load() usa pickle internamente e permite execução arbitrária de código.
+      Use torch.load(..., weights_only=True) ou migre para safetensors.
+    severity: WARNING
+    languages: [python]
+    metadata:
+      category: security
+      subcategory: deserialization
+
+  - id: ml-unsafe-torch-load-no-weights-only
+    patterns:
+      - pattern: torch.load($PATH)
+      - pattern-not: torch.load($PATH, weights_only=True)
+      - pattern-not: torch.load($PATH, weights_only=...)
+    message: >
+      torch.load() sem weights_only=True é inseguro. Adicione
+      weights_only=True ou use safetensors.
+    severity: WARNING
+    languages: [python]
+
+  - id: ml-unsafe-joblib-load
+    pattern: joblib.load(...)
+    message: >
+      joblib.load() permite execução arbitrária de código. Considere
+      alternativas seguras como ONNX ou safetensors.
+    severity: ERROR
+    languages: [python]
+
+  # ============================================================
+  # Prompt Injection defenses
+  # ============================================================
+  - id: ml-raw-user-input-to-llm
+    patterns:
+      - pattern: |
+          $CLIENT.chat.completions.create(
+            ...,
+            messages=[..., {"role": "user", "content": $USER_INPUT}, ...],
+            ...
+          )
+      - pattern-not: |
+          $CLIENT.chat.completions.create(
+            ...,
+            messages=[..., {"role": "user", "content": sanitize($USER_INPUT)}, ...],
+            ...
+          )
+    message: >
+      User input is passed directly to LLM without sanitization.
+      Apply input validation/sanitization to prevent prompt injection.
+      Referência: OWASP LLM01 - Prompt Injection
+    severity: WARNING
+    languages: [python]
+
+  # ============================================================
+  # API Keys e secrets hardcoded
+  # ============================================================
+  - id: ml-hardcoded-api-key
+    patterns:
+      - pattern: |
+          $KEY = "sk-..."
+      - pattern: |
+          api_key="sk-..."
+      - pattern: |
+          openai.api_key = "..."
+    message: >
+      API key hardcoded no código. Use variáveis de ambiente ou
+      um secret manager.
+    severity: ERROR
+    languages: [python]
+
+  - id: ml-hardcoded-hf-token
+    pattern-regex: "hf_[A-Za-z0-9]{30,}"
+    message: >
+      HuggingFace token hardcoded no código. Use HF_TOKEN env var.
+    severity: ERROR
+    languages: [python]
+
+  # ============================================================
+  # Unsafe YAML loading (relevante para configs de ML)
+  # ============================================================
+  - id: ml-unsafe-yaml-load
+    patterns:
+      - pattern: yaml.load($DATA)
+      - pattern-not: yaml.load($DATA, Loader=yaml.SafeLoader)
+      - pattern-not: yaml.load($DATA, Loader=...)
+    message: >
+      yaml.load() sem SafeLoader permite execução de código.
+      Use yaml.safe_load() ou yaml.load(data, Loader=yaml.SafeLoader).
+    severity: ERROR
+    languages: [python]
+
+  # ============================================================
+  # Eval/exec com inputs dinâmicos
+  # ============================================================
+  - id: ml-eval-with-input
+    patterns:
+      - pattern: eval($USER_INPUT)
+      - pattern: exec($USER_INPUT)
+    message: >
+      eval()/exec() com input dinâmico permite execução arbitrária de código.
+    severity: ERROR
+    languages: [python]
+
+  # ============================================================
+  # Insecure model downloads
+  # ============================================================
+  - id: ml-insecure-model-download
+    patterns:
+      - pattern: requests.get($URL, verify=False)
+      - pattern: urllib.request.urlretrieve($URL, ...)
+    message: >
+      Downloading model/data without TLS verification. Always verify
+      SSL certificates and validate checksums after download.
+    severity: WARNING
+    languages: [python]
